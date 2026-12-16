@@ -1,0 +1,75 @@
+services:
+  - type: web
+    name: oncallmind-api
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HINDSIGHT_BASE_URL
+        value: https://api.hindsight.ai
+      - key: HINDSIGHT_API_KEY
+        sync: false
+      - key: HINDSIGHT_BANK_ID
+        value: oncallmind-prod-sre
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: ORDER_SERVICE_URL
+        sync: false
+      - key: PAYMENT_SERVICE_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+
+  - type: web
+    name: demo-commerce-payment
+    runtime: node
+    plan: free
+    rootDir: demo-commerce
+    buildCommand: npm install
+    startCommand: npm run start:payment
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: ONCALLMIND_WEBHOOK_URL
+        sync: false
+      - key: PAYMENT_GATEWAY_MODE
+        value: sandbox-v2
+      - key: PAYMENT_SETTLEMENT_CURRENCY
+        value: USD
+      - key: PAYMENT_TIMEOUT_MS
+        value: "2500"
+      - key: PAYMENT_MAX_POOL_SIZE
+        value: "20"
+      - key: CORS_ORIGIN
+        sync: false
+
+  - type: web
+    name: demo-commerce-order
+    runtime: node
+    plan: starter
+    rootDir: demo-commerce
+    buildCommand: npm install
+    startCommand: npm run start:order
+    healthCheckPath: /api/health
+    disk:
+      name: commerce-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: COMMERCE_DB_PATH
+        value: /var/data/commerce.db
+      - key: PAYMENT_SERVICE_URL
+        sync: false
+      - key: ONCALLMIND_WEBHOOK_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false

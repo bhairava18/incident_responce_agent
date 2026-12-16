@@ -13,12 +13,22 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { LiveIncidentsPanel } from './components/LiveIncidentsPanel';
 import { MemoryInspector } from './components/MemoryInspector';
 import { SettingsModal } from './components/SettingsModal';
 import { TriageCard } from './components/TriageCard';
-import type { HealthStatus, IncidentPreset, MemoryItem, TriageResponse } from './types';
+import { apiUrl } from './lib/api';
+import type {
+  HealthStatus,
+  HindsightTrace,
+  IncidentPreset,
+  MemoryItem,
+  TriageResponse,
+} from './types';
 
 export default function App() {
+  const [activeTab, setActiveTab] = useState<'live' | 'manual'>('live');
+  const [liveTrace, setLiveTrace] = useState<HindsightTrace | null>(null);
   const [status, setStatus] = useState<HealthStatus | null>(null);
   const [presets, setPresets] = useState<IncidentPreset[]>([]);
   const [service, setService] = useState('checkout-service');
@@ -52,8 +62,8 @@ export default function App() {
     void (async () => {
       try {
         const [healthRes, presetsRes] = await Promise.all([
-          fetch('/api/health'),
-          fetch('/api/presets'),
+          fetch(apiUrl('/api/health')),
+          fetch(apiUrl('/api/presets')),
         ]);
         const healthJson = (await healthRes.json()) as HealthStatus;
         const presetsJson = (await presetsRes.json()) as { presets: IncidentPreset[] };
@@ -84,7 +94,7 @@ export default function App() {
     setErrorMsg(null);
     setBannerMsg(null);
     try {
-      const res = await fetch('/api/seed', { method: 'POST' });
+      const res = await fetch(apiUrl('/api/seed'), { method: 'POST' });
       const data = (await res.json()) as {
         ok: boolean;
         seededCount?: number;
@@ -108,7 +118,7 @@ export default function App() {
     setTriageLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/triage', {
+      const res = await fetch(apiUrl('/api/triage'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ alertText, service, engineer, compareMode }),
@@ -135,7 +145,7 @@ export default function App() {
     setResolving(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/resolve', {
+      const res = await fetch(apiUrl('/api/resolve'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -172,7 +182,7 @@ export default function App() {
     setMemoriesOpen(true);
     setLoadingMemories(true);
     try {
-      const res = await fetch('/api/memories');
+      const res = await fetch(apiUrl('/api/memories'));
       const data = (await res.json()) as { ok: boolean; items?: MemoryItem[] };
       setMemories(data.items ?? []);
     } catch {
@@ -278,7 +288,40 @@ export default function App() {
             </div>
           )}
 
-          {/* Alert Input Card */}
+          {/* Mode Tabs */}
+          <div className="flex gap-2 border-b border-slate-800 pb-3">
+            <button
+              onClick={() => setActiveTab('live')}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === 'live'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              Live Incidents (Auto-Ingested)
+            </button>
+            <button
+              onClick={() => setActiveTab('manual')}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === 'manual'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              Manual Triage &amp; Presets
+            </button>
+          </div>
+
+          {activeTab === 'live' ? (
+            <LiveIncidentsPanel
+              onSelectTrace={(trace, retained) => {
+                setLiveTrace(trace);
+                if (retained) setLastRetainedSummary(retained);
+              }}
+            />
+          ) : (
+            <>
+              {/* Alert Input Card */}
           <section className="rounded-xl border border-slate-800 bg-slate-900/80 p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -492,13 +535,15 @@ export default function App() {
               </section>
             </>
           )}
+            </>
+          )}
         </div>
 
         {/* Right Sidebar: Hindsight Memory Inspector */}
         <div className="lg:col-span-4">
           <div className="sticky top-20">
             <MemoryInspector
-              trace={triageData?.hindsightTrace ?? null}
+              trace={activeTab === 'live' ? liveTrace : triageData?.hindsightTrace ?? null}
               lastRetainedSummary={lastRetainedSummary}
             />
           </div>

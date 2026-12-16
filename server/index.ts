@@ -4,12 +4,28 @@ import cors from 'cors';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hindsightService } from './hindsightService';
+import {
+  approveAndExecuteRemediation,
+  ingestLiveIncident,
+  listLiveIncidents,
+  rejectIncidentRemediation,
+  verifyRecoveryAndRetain,
+  type IngestIncidentInput,
+} from './incidentStore';
 import { generateTriage } from './llmService';
 import { INCIDENT_PRESETS } from './seedData';
-import type { ResolveIncidentPayload, RuntimeConfig, TriageResponse } from './types';
+import type {
+  AllowlistedRemediationAction,
+  ResolveIncidentPayload,
+  RuntimeConfig,
+  TriageResponse,
+} from './types';
 
 const app = express();
-app.use(cors());
+const corsOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim())
+  : '*';
+app.use(cors({ origin: corsOrigins }));
 app.use(express.json({ limit: '1mb' }));
 
 const runtimeConfig: RuntimeConfig = {
@@ -152,6 +168,104 @@ app.get('/api/memories', async (_req, res) => {
   } catch (err) {
     res.status(500).json({ ok: false, error: (err as Error).message });
   }
+});
+
+// Live E-Commerce Webhook Ingestion & Human-Approved Remediation Routes
+app.post('/api/incidents/ingest', async (req, res) => {
+  try {
+    const body = req.body as IngestIncidentInput;
+    if (!body.fingerprint || !body.service || !body.errorCode || !body.errorMessage) {
+      res.status(400).json({
+        ok: false,
+        error: 'fingerprint, service, errorCode, and errorMessage are required',
+      });
+      return;
+    }
+    const result = await ingestLiveIncident(runtimeConfig, body);
+    res.status(result.deduplicated ? 200 : 201).json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+app.get('/api/incidents', (_req, res) => {
+  res.json({ ok: true, incidents: listLiveIncidents() });
+});
+
+app.post('/api/incidents/:id/approve', async (req, res) => {
+  try {
+    const { approvedBy, actionOverride, notes } = req.body as {
+      approvedBy?: string;
+      actionOverride?: AllowlistedRemediationAction;
+      notes?: string;
+    };
+    const incident = await approveAndExecuteRemediation(req.params.id, {
+      approvedBy: approvedBy || '',
+      actionOverride,
+      notes,
+    });
+    res.json({ ok: true, incident });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+app.post('/api/incidents/:id/reject', (req, res) => {
+  try {
+    const { rejectedBy, notes } = req.body as { rejectedBy?: string; notes?: string };
+    const incident = rejectIncidentRemediation(req.params.id, {
+      rejectedBy: rejectedBy || '',
+      notes,
+    });
+    res.json({ ok: true, incident });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+app.post('/api/incidents/:id/verify', async (req, res) => {
+  try {
+    const incident = await verifyRecoveryAndRetain(runtimeConfig, req.params.id);
+    res.json({ ok: true, incident });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: (err as Error).message });
+  }
+});
+
+app.get('/api/evaluation', (_req, res) => {
+  const incidents = listLiveIncidents();
+  const total = incidents.length;
+  const verified = incidents.filter((i) => i.status === 'RESOLVED_VERIFIED').length;
+  const withHighConf = incidents.filter((i) => i.diagnosisWithMemory.confidence === 'High').length;
+  const statelessHighConf = incidents.filter((i) => i.diagnosisStateless.confidence === 'High').length;
+  const avgHindsightRecallMs =
+    total > 0
+      ? Math.round(incidents.reduce((s, i) => s + i.hindsightTrace.recallLatencyMs, 0) / total)
+      : 0;
+  const avgHindsightDiagMs =
+    total > 0
+      ? Math.round(
+          incidents.reduce((s, i) => s + i.diagnosisWithMemory.diagnosisLatencyMs, 0) / total
+        )
+      : 0;
+  const avgStatelessDiagMs =
+    total > 0
+      ? Math.round(
+          incidents.reduce((s, i) => s + i.diagnosisStateless.diagnosisLatencyMs, 0) / total
+        )
+      : 0;
+
+  res.json({
+    ok: true,
+    measuredFromLiveIncidents: total,
+    verifiedRecoveries: verified,
+    hindsightHighConfidenceCount: withHighConf,
+    statelessHighConfidenceCount: statelessHighConf,
+    avgHindsightRecallMs,
+    avgHindsightDiagMs,
+    avgStatelessDiagMs,
+    note: 'Metrics computed strictly from actual ingested live incidents in this session.',
+  });
 });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

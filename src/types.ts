@@ -70,3 +70,56 @@ export interface MemoryItem {
   context?: string;
   date?: string;
 }
+
+export interface StructuredDiagnosis {
+  likelyRootCause: string;
+  confirmedFacts: string[];
+  hypotheses: string[];
+  supportingEvidence: string[];
+  confidence: 'High' | 'Medium' | 'Low';
+  uncertaintyNotes: string;
+  proposedRemediation: {
+    action: string;
+    targetService: string;
+    title: string;
+    rationale: string;
+    risks: string[];
+    verificationSteps: string[];
+  };
+  diagnosisLatencyMs: number;
+}
+
+export interface LiveIncidentRecord {
+  incidentId: string;
+  fingerprint: string;
+  timestamp: string;
+  lastSeenAt: string;
+  occurrenceCount: number;
+  service: string;
+  severity: 'P1' | 'P2' | 'P3';
+  errorCode: string;
+  errorMessage: string;
+  logs: string[];
+  correlationId: string;
+  healthStatus: 'healthy' | 'degraded' | 'down';
+  status: 'AWAITING_APPROVAL' | 'REJECTED' | 'REMEDIATED_UNVERIFIED' | 'RESOLVED_VERIFIED';
+  hindsightTrace: HindsightTrace;
+  diagnosisWithMemory: StructuredDiagnosis;
+  diagnosisStateless: StructuredDiagnosis;
+  approval?: {
+    decision: 'APPROVED' | 'REJECTED';
+    actor: string;
+    decidedAt: string;
+    executedAction?: string;
+    executionOk?: boolean;
+  };
+  verification?: {
+    verifiedAt: string;
+    paymentHealthOk: boolean;
+    orderHealthOk: boolean;
+    testPaymentOk: boolean;
+    details: string;
+  };
+  retainedInHindsight: boolean;
+  retainedSummary?: string;
+}

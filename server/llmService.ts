@@ -1,5 +1,11 @@
 import Groq from 'groq-sdk';
-import type { HindsightTrace, RuntimeConfig, TriageResult } from './types';
+import type {
+  AllowlistedRemediationAction,
+  HindsightTrace,
+  RuntimeConfig,
+  StructuredDiagnosis,
+  TriageResult,
+} from './types';
 
 const FALLBACK_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3-32b', 'llama-3.3-70b-versatile'];
 
@@ -274,4 +280,217 @@ ${memoryBlock}`;
     llmMode: 'simulation',
     modelUsed: 'fallback-after-groq-error',
   };
+}
+
+const ALLOWLISTED_ACTIONS: AllowlistedRemediationAction[] = [
+  'restore_good_config',
+  'disable_failure_scenario',
+  'reset_connection_pool',
+  'restart_service',
+  'restore_db_pool',
+];
+
+function inferAllowlistedProposal(
+  errorCode: string,
+  service: string,
+  errorMessage: string,
+  trace?: HindsightTrace
+): StructuredDiagnosis {
+  const t0 = Date.now();
+  const hasMemory = Boolean(trace && trace.recalledMemories.length > 0);
+  const code = errorCode.toUpperCase();
+  const targetService: 'payment-service' | 'order-service' =
+    service === 'order-service' ? 'order-service' : 'payment-service';
+
+  if (!hasMemory) {
+    // Stateless diagnosis: generic guess without historical context
+    return {
+      likelyRootCause: `Generic service failure in ${service} (${errorCode}). No historical incident context available.`,
+      confirmedFacts: [`${service} reported ${errorCode}: ${errorMessage}`],
+      hypotheses: ['Transient service crash or generic environment issue; restarting service may help.'],
+      supportingEvidence: [`Current error message: ${errorMessage}`],
+      confidence: 'Low',
+      uncertaintyNotes: 'No historical post-mortems or past remediation outcomes available without Hindsight.',
+      proposedRemediation: {
+        action: 'restart_service',
+        targetService,
+        title: `Generic Restart of ${targetService}`,
+        rationale: 'Stateless fallback: restart service when root cause history is unknown.',
+        risks: ['May not fix persistent configuration errors (e.g., invalid env vars survive restarts).'],
+        verificationSteps: [`Check ${targetService} /api/health`],
+      },
+      diagnosisLatencyMs: Math.max(8, Date.now() - t0),
+    };
+  }
+
+  let action: AllowlistedRemediationAction = 'disable_failure_scenario';
+  let title = 'Disable active failure scenario & restore safe defaults';
+  let rootCause = `Hindsight correlated ${errorCode} with historical incident records.`;
+  let risks = ['Brief in-flight request interruption during state reset.'];
+
+  if (code.includes('CONFIG')) {
+    action = 'restore_good_config';
+    title = 'Restore known-good payment-service configuration';
+    rootCause =
+      'Invalid payment-service configuration (PAYMENT_GATEWAY_MODE or currency). Historical incident SYN-INC-1055 confirms restart_service fails here because bad config persists.';
+    risks = ['Resets gatewayMode, settlementCurrency, timeoutMs, and maxPoolSize to verified defaults.'];
+  } else if (code.includes('TIMEOUT')) {
+    action = 'disable_failure_scenario';
+    title = 'Clear upstream gateway timeout fault & verify latency';
+    rootCause =
+      'Payment gateway latency exceeded timeout threshold (>2500ms), causing order-service 504s while orders safely stayed PAYMENT_FAILED (SYN-INC-1061).';
+    risks = ['Must verify with a controlled test payment after clearing fault to confirm latency normalized.'];
+  } else if (code.includes('DB_CONNECTION') || code.includes('POOL')) {
+    action = targetService === 'order-service' ? 'restore_db_pool' : 'reset_connection_pool';
+    title = 'Reset & expand database connection pool';
+    rootCause =
+      'Database connection pool exhaustion (SYN-INC-1070 / SYN-INC-1148). Resetting and increasing pool headroom resolves ECONNREFUSED errors.';
+    risks = ['Existing idle DB connections will be recycled.'];
+  } else if (code.includes('UNAVAILABLE') || code.includes('HTTP_500') || code.includes('UNREACHABLE')) {
+    action = 'restart_service';
+    title = `Controlled restart of payment-service`;
+    rootCause =
+      'Payment processor unavailable or crashed with unhandled 500 (SYN-INC-1078 / SYN-INC-1084).';
+    risks = ['In-flight checkout requests during restart may need idempotent retry.'];
+  }
+
+  return {
+    likelyRootCause: rootCause,
+    confirmedFacts: [
+      `${service} emitted ${errorCode}: ${errorMessage}`,
+      `Hindsight recalled ${trace!.recalledMemories.length} relevant historical memory unit(s).`,
+    ],
+    hypotheses: [
+      `Based on recalled history and current logs, ${action} is the highest-confidence remediation.`,
+    ],
+    supportingEvidence: trace!.recalledMemories.slice(0, 3).map((m) => m.text.slice(0, 180)),
+    confidence: 'High',
+    uncertaintyNotes: 'Remediation requires human approval and post-action health + test payment verification.',
+    proposedRemediation: {
+      action,
+      targetService:
+        action === 'restore_db_pool'
+          ? 'order-service'
+          : code.includes('PAYMENT') ||
+            action === 'restore_good_config' ||
+            action === 'disable_failure_scenario' ||
+            action === 'reset_connection_pool'
+          ? 'payment-service'
+          : targetService,
+      title,
+      rationale: trace!.reflectionText.slice(0, 260),
+      risks,
+      verificationSteps: [
+        'Verify payment-service /api/health returns healthy',
+        'Verify order-service /api/health returns healthy',
+        'Execute controlled test order + test payment and confirm PAID status',
+      ],
+    },
+    diagnosisLatencyMs: Math.max(12, Date.now() - t0),
+  };
+}
+
+export async function generateStructuredDiagnosis(
+  config: RuntimeConfig,
+  params: {
+    service: string;
+    errorCode: string;
+    errorMessage: string;
+    logs: string[];
+    healthStatus: string;
+    environmentConfig: Record<string, string | number | boolean>;
+    trace?: HindsightTrace;
+  }
+): Promise<StructuredDiagnosis> {
+  const t0 = Date.now();
+  if (!isLiveGroqConfigured(config)) {
+    return inferAllowlistedProposal(params.errorCode, params.service, params.errorMessage, params.trace);
+  }
+
+  const groq = new Groq({ apiKey: config.groqApiKey.trim() });
+  const modelsToTry = Array.from(
+    new Set([config.groqModel.trim() || FALLBACK_MODELS[0], ...FALLBACK_MODELS])
+  );
+
+  const memoryBlock = params.trace
+    ? `HINDSIGHT REFLECTION:\n${params.trace.reflectionText}\n\nRECALLED MEMORIES:\n${params.trace.recalledMemories
+        .map((m, i) => `[${i + 1}] ${m.text}`)
+        .join('\n')}`
+    : 'NO HISTORICAL MEMORY PROVIDED (Stateless mode).';
+
+  const systemPrompt = `You are OnCallMind SRE Diagnosis Engine.
+Return ONLY valid JSON (no markdown fences) matching:
+{
+  "likelyRootCause": "string",
+  "confirmedFacts": ["string"],
+  "hypotheses": ["string"],
+  "supportingEvidence": ["string"],
+  "confidence": "High" | "Medium" | "Low",
+  "uncertaintyNotes": "string",
+  "proposedRemediation": {
+    "action": "restore_good_config" | "disable_failure_scenario" | "reset_connection_pool" | "restart_service" | "restore_db_pool",
+    "targetService": "payment-service" | "order-service",
+    "title": "string",
+    "rationale": "string",
+    "risks": ["string"],
+    "verificationSteps": ["string"]
+  }
+}
+IMPORTANT: "action" MUST be one of the 5 allowlisted actions above. Clearly distinguish confirmedFacts from hypotheses.`;
+
+  const userPrompt = `Service: ${params.service}
+Health: ${params.healthStatus}
+ErrorCode: ${params.errorCode}
+ErrorMessage: ${params.errorMessage}
+SafeConfig: ${JSON.stringify(params.environmentConfig)}
+Logs:\n${params.logs.join('\n')}
+
+${memoryBlock}`;
+
+  for (const model of modelsToTry) {
+    try {
+      const completion = await groq.chat.completions.create({
+        model,
+        temperature: 0.15,
+        max_tokens: 900,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      });
+      const raw = (completion.choices[0]?.message?.content ?? '')
+        .trim()
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+      const parsed = JSON.parse(raw) as Partial<StructuredDiagnosis>;
+      if (
+        parsed.likelyRootCause &&
+        parsed.proposedRemediation &&
+        ALLOWLISTED_ACTIONS.includes(parsed.proposedRemediation.action)
+      ) {
+        return {
+          likelyRootCause: parsed.likelyRootCause,
+          confirmedFacts: Array.isArray(parsed.confirmedFacts) ? parsed.confirmedFacts : [],
+          hypotheses: Array.isArray(parsed.hypotheses) ? parsed.hypotheses : [],
+          supportingEvidence: Array.isArray(parsed.supportingEvidence) ? parsed.supportingEvidence : [],
+          confidence: parsed.confidence ?? 'Medium',
+          uncertaintyNotes: parsed.uncertaintyNotes ?? '',
+          proposedRemediation: {
+            ...parsed.proposedRemediation,
+            targetService:
+              parsed.proposedRemediation.targetService === 'order-service'
+                ? 'order-service'
+                : 'payment-service',
+          },
+          diagnosisLatencyMs: Date.now() - t0,
+        };
+      }
+    } catch {
+      // try next model
+    }
+  }
+
+  return inferAllowlistedProposal(params.errorCode, params.service, params.errorMessage, params.trace);
 }

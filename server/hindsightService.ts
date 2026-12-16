@@ -2,6 +2,7 @@ import { HindsightClient } from '@vectorize-io/hindsight-client';
 import { HISTORICAL_INCIDENT_SEEDS, type HistoricalMemorySeed } from './seedData';
 import type {
   HindsightTrace,
+  LiveIncidentRecord,
   RecallMemoryItem,
   ResolveIncidentPayload,
   RuntimeConfig,
@@ -253,6 +254,69 @@ export class HindsightMemoryService {
     });
 
     return { mode: 'live-hindsight', memoryId: incidentId, summary };
+  }
+
+  async retainVerifiedIncident(
+    config: RuntimeConfig,
+    incident: LiveIncidentRecord
+  ): Promise<{ mode: 'live-hindsight' | 'simulation'; summary: string }> {
+    if (incident.status !== 'RESOLVED_VERIFIED' || !incident.verification?.testPaymentOk) {
+      throw new Error('Refusing to retain unverified incident into Hindsight.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const summary = [
+      `[LIVE VERIFIED INCIDENT] ${incident.incidentId} on ${incident.service} (${incident.severity}):`,
+      `Error: ${incident.errorCode} — ${incident.errorMessage}.`,
+      `Confirmed Root Cause: ${incident.diagnosisWithMemory.likelyRootCause}.`,
+      `Diagnostic Evidence: ${incident.diagnosisWithMemory.supportingEvidence.join('; ')}.`,
+      `Approved Remediation: ${incident.approval?.executedAction} (approved by ${incident.approval?.actor}).`,
+      `Execution Outcome: ${incident.approval?.executionOk ? 'SUCCEEDED' : 'FAILED'}.`,
+      `Recovery Verification: ${incident.verification.details}.`,
+      `Lessons Learned: Verified allowlisted action ${incident.approval?.executedAction} resolved ${incident.errorCode} and passed end-to-end test payment.`,
+    ].join(' ');
+
+    const tags = [
+      'synthetic:false',
+      'origin:live-incident',
+      'verified:true',
+      `service:${incident.service}`,
+      `error:${incident.errorCode}`,
+    ];
+    const metadata: Record<string, string> = {
+      is_synthetic: 'false',
+      origin: 'live-incident',
+      verified: 'true',
+      incident_id: incident.incidentId,
+      service: incident.service,
+      error_code: incident.errorCode,
+      approved_action: incident.approval?.executedAction || 'unknown',
+      approved_by: incident.approval?.actor || 'unknown',
+    };
+
+    if (!this.isLive(config)) {
+      simulatedStore.unshift({
+        id: `${incident.incidentId.toLowerCase()}-verified-${Date.now()}`,
+        content: summary,
+        context: 'live-verified-post-mortem',
+        timestamp: nowIso,
+        tags,
+        metadata,
+      });
+      return { mode: 'simulation', summary };
+    }
+
+    await this.ensureBank(config);
+    const client = createClient(config);
+    await client.retain(config.hindsightBankId, summary, {
+      timestamp: nowIso,
+      context: 'live-verified-post-mortem',
+      documentId: `${incident.incidentId.toLowerCase()}-verified`,
+      tags,
+      metadata,
+    });
+
+    return { mode: 'live-hindsight', summary };
   }
 
   async listMemories(config: RuntimeConfig): Promise<{

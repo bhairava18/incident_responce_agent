@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { KeyRound, X } from 'lucide-react';
+import { apiUrl } from '../lib/api';
 import type { HealthStatus } from '../types';
 
 interface SettingsModalProps {
@@ -29,7 +30,7 @@ export function SettingsModal({ open, status, onClose, onSaved }: SettingsModalP
     setSaving(true);
     setError('');
     try {
-      const res = await fetch('/api/config', {
+      const res = await fetch(apiUrl('/api/config'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

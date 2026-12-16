@@ -73,3 +73,74 @@ export interface ResolveIncidentPayload {
   engineer: string;
   engineerPreferenceNote?: string;
 }
+
+export type AllowlistedRemediationAction =
+  | 'restore_good_config'
+  | 'disable_failure_scenario'
+  | 'reset_connection_pool'
+  | 'restart_service'
+  | 'restore_db_pool';
+
+export interface ProposedRemediation {
+  action: AllowlistedRemediationAction;
+  targetService: 'payment-service' | 'order-service';
+  title: string;
+  rationale: string;
+  risks: string[];
+  verificationSteps: string[];
+}
+
+export interface StructuredDiagnosis {
+  likelyRootCause: string;
+  confirmedFacts: string[];
+  hypotheses: string[];
+  supportingEvidence: string[];
+  confidence: 'High' | 'Medium' | 'Low';
+  uncertaintyNotes: string;
+  proposedRemediation: ProposedRemediation;
+  diagnosisLatencyMs: number;
+}
+
+export type LiveIncidentStatus =
+  | 'AWAITING_APPROVAL'
+  | 'REJECTED'
+  | 'REMEDIATED_UNVERIFIED'
+  | 'RESOLVED_VERIFIED';
+
+export interface LiveIncidentRecord {
+  incidentId: string;
+  fingerprint: string;
+  timestamp: string;
+  lastSeenAt: string;
+  occurrenceCount: number;
+  service: string;
+  severity: 'P1' | 'P2' | 'P3';
+  errorCode: string;
+  errorMessage: string;
+  logs: string[];
+  correlationId: string;
+  healthStatus: 'healthy' | 'degraded' | 'down';
+  environmentConfig: Record<string, string | number | boolean>;
+  status: LiveIncidentStatus;
+  hindsightTrace: HindsightTrace;
+  diagnosisWithMemory: StructuredDiagnosis;
+  diagnosisStateless: StructuredDiagnosis;
+  approval?: {
+    decision: 'APPROVED' | 'REJECTED';
+    actor: string;
+    decidedAt: string;
+    notes?: string;
+    executedAction?: AllowlistedRemediationAction;
+    executionOk?: boolean;
+    executionOutput?: string;
+  };
+  verification?: {
+    verifiedAt: string;
+    paymentHealthOk: boolean;
+    orderHealthOk: boolean;
+    testPaymentOk: boolean;
+    details: string;
+  };
+  retainedInHindsight: boolean;
+  retainedSummary?: string;
+}
