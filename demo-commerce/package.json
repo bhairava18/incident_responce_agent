@@ -10,6 +10,7 @@
     "start:payment": "tsx payment-service/index.ts",
     "start:order": "tsx order-service/index.ts",
     "dev:frontend": "vite --config frontend/vite.config.ts",
+    "build": "vite build --config frontend/vite.config.ts",
     "build:frontend": "vite build --config frontend/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx tests/runAllTests.ts"
