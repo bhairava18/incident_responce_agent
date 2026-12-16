@@ -22,9 +22,11 @@ import type {
 } from './types';
 
 const app = express();
-const corsOrigins = process.env.CORS_ORIGIN
-  ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim())
-  : '*';
+const rawCors = process.env.CORS_ORIGIN?.trim();
+const corsOrigins =
+  !rawCors || rawCors === '*'
+    ? '*'
+    : rawCors.split(',').map((s) => s.trim());
 app.use(cors({ origin: corsOrigins }));
 app.use(express.json({ limit: '1mb' }));
 

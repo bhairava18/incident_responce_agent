@@ -19,9 +19,11 @@ export function createOrderApp(options?: { dbPath?: string; paymentServiceUrl?: 
     options?.paymentServiceUrl || process.env.PAYMENT_SERVICE_URL || 'http://localhost:4002';
 
   const app = express();
-  const corsOrigins = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim())
-    : '*';
+  const rawCors = process.env.CORS_ORIGIN?.trim();
+  const corsOrigins =
+    !rawCors || rawCors === '*'
+      ? '*'
+      : rawCors.split(',').map((s) => s.trim());
   app.use(cors({ origin: corsOrigins }));
   app.use(express.json());
 
